@@ -184,6 +184,8 @@ const CITIES = [
 ];
 
 const CHUNK_SIZE = 60;
+// Precipitation is shown on an even grid across Europe so it appears wherever it is falling
+const PRECIP_GRID = { latMin: 35, latMax: 71, lonMin: -12, lonMax: 42, step: 3 };
 const CURRENT_VARS = ["temperature_2m", "precipitation", "rain", "snowfall", "weather_code", "wind_speed_10m", "wind_direction_10m", "wind_gusts_10m"];
 const REFRESH_MS = 15 * 60 * 1000;     // Open-Meteo current conditions update about every 15 minutes
 const DETAIL_MIN_ZOOM = 7;             // local detail grid appears at this zoom level and above
@@ -195,7 +197,7 @@ const HAIL_CODES = new Set([96, 99]);
 const RAIN_CODES = new Set([51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82]);
 
 // ---------- State ----------
-let cityPoints = [];     // fixed list of cities
+let gridPoints = [];     // even grid across Europe (used for precipitation)
 let detailPoints = [];   // local grid for the visible map (zoomed in only)
 let detailError = null;
 let detailRequestId = 0;
@@ -237,9 +239,15 @@ async function fetchPoints(list) {
   return (await Promise.all(chunks.map(fetchChunk))).flat();
 }
 
-async function refreshCities() {
-  cityPoints = await fetchPoints(CITIES);
-  if (!cityPoints.length) throw new Error("no city data returned");
+function buildGrid() {
+  const g = PRECIP_GRID;
+  const pts = [];
+  for (let lat = g.latMin; lat <= g.latMax + 1e-9; lat += g.step) {
+    for (let lng = g.lonMin; lng <= g.lonMax + 1e-9; lng += g.step) {
+      pts.push({ lat: +lat.toFixed(2), lng: +lng.toFixed(2) });
+    }
+  }
+  return pts;
 }
 
 // Grid of cell centres covering the visible map, so the points are spread evenly
@@ -292,7 +300,8 @@ function scheduleDetail() {
 async function refreshData() {
   setStatus("Loading weather…");
   try {
-    await refreshCities();
+    gridPoints = await fetchPoints(buildGrid());
+    if (!gridPoints.length) throw new Error("no grid data returned");
     await refreshDetail();
   } catch (err) {
     console.error(err);
@@ -376,12 +385,15 @@ function drawWind(list) {
   }
 }
 
+// True if a point sits within `tol` degrees of any point in `list` (used to skip duplicate local points)
+function nearAny(p, list, tol) {
+  return list.some(c => Math.abs(c.lat - p.lat) < tol && Math.abs(c.lng - p.lng) < tol);
+}
+
 function render() {
   layer.clearLayers();
-  // Skip local points that sit almost on top of a city, to avoid duplicates
-  const local = detailPoints.filter(d =>
-    !cityPoints.some(c => Math.abs(c.lat - d.lat) < 0.2 && Math.abs(c.lng - d.lng) < 0.2));
-  const all = [...cityPoints, ...local];
+  const local = detailPoints.filter(d => !nearAny(d, gridPoints, 0.8));
+  const all = [...gridPoints, ...local];
 
   if (mode === "temp") drawTemp(all);
   else if (mode === "precip") drawPrecip(all);
@@ -433,12 +445,12 @@ function buildModeSwitch() {
 function setStatus(msg) { $("status").textContent = msg; }
 
 function updateStatus() {
-  const observed = cityPoints.find(p => p.time)?.time;
+  const observed = gridPoints.find(p => p.time)?.time;
   const local = map.getZoom() >= DETAIL_MIN_ZOOM
     ? (detailError ? ` · local data unavailable (${detailError})` : ` · ${detailPoints.length} local points`)
     : " · zoom in for local detail";
   const now = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  setStatus(`${cityPoints.length} cities${local} · observed ${fmtTime(observed)} · updated ${now}`);
+  setStatus(`${gridPoints.length} grid points${local} · observed ${fmtTime(observed)} · updated ${now}`);
 }
 
 // ---------- Current location ----------
